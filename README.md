@@ -36,15 +36,6 @@ Ouvrir http://127.0.0.1:5173
 
 > Node 20+ recommandé. Les dépendances frontend sont listées dans `frontend/package.json`.
 
-## Ajouter le modèle Kaggle
-
-Terminer l'entraînement dans le notebook, exporter :
-- `fruitvision_quality_3grades.keras`
-- `quality_config.json`
-
-Les placer dans `backend/models/` puis redémarrer FastAPI. Le backend attend exactement ces noms. Si vous utilisez un backend déjà installé ailleurs, ajoutez les deux fichiers dans **son** dossier `models/`.
-
-Le mode sans modèle affiche l'interface et ses sections, mais **ne simule jamais une vraie analyse**. Une image illustrative provenant de la maquette apparaît avant le premier import ; aucun taux inventé n'est affiché comme mesure réelle.
 
 ## Écrans et actions
 - **Analyse de fruit** : glisser-déposer ou parcourir, aperçu, lancement réel via POST `/api/v1/analyze`, progression, score par grade, décision, zoom, activer/masquer OpenCV, choix masque / superposition / image originale.
