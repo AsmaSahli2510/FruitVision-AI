@@ -52,10 +52,6 @@ Ouvrir http://127.0.0.1:5173
 - L'interface n'affiche pas de chiffres fictifs comme résultats réels ; toutes les statistiques proviennent du backend local.
 - La notion « À vérifier (incertitude) » peut être distincte du grade « Qualité moyenne ».
 
-## Photos HD
-- `frontend/public/assets/logo-apple.png` — logo pomme stylisée RGBA.
-- `frontend/public/assets/sidebar-apple.png` — pomme réaliste et feuille, RGBA.
-- `frontend/public/assets/demo-inspection.jpg` — image **d'illustration** extraite de la maquette de référence (affichée seulement avant une analyse).
 
 ## Personnalisation des couleurs
 Définie dans `frontend/src/styles.css` : sidebar `#5e1b2a` à `#4c1724`, accent `#81203b`, fond `#fff9f7`, rose doux `#ffb4c5`.
