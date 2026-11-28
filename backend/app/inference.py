@@ -6,8 +6,7 @@ import threading
 import numpy as np
 from PIL import Image, ImageOps, UnidentifiedImageError
 
-DEFAULT_CLASSES = ['Bonne qualité', 'Qualité moyenne', 'Défectueux']
-DEFAULT_DECISIONS = ['Accepté', 'À vérifier', 'Rejeté']
+from .decisions import CLASS_NAMES as DEFAULT_CLASSES, SORT_DECISIONS
 
 class ModelMissingError(RuntimeError):
     pass
@@ -34,6 +33,7 @@ class QualityInference:
             'model_file_present': self.model_path.is_file(),
             'config_file_present': self.config_path.is_file(),
             'scope': 'Pommes uniquement',
+            'rules_available': True,
             'error': self._error,
         }
 
@@ -50,7 +50,6 @@ class QualityInference:
                 conf = json.loads(self.config_path.read_text(encoding='utf-8'))
                 assert conf.get('fruit_scope') == 'apple_only', 'Modèle non prévu pour cette variété'
                 assert conf.get('class_names') == DEFAULT_CLASSES, 'Classes incompatibles avec le notebook'
-                assert conf.get('class_to_decision') == DEFAULT_DECISIONS, 'Décisions incompatibles'
                 assert conf.get('input_width') == 160 and conf.get('input_height') == 160, 'Dimensions incompatibles'
                 assert conf.get('rescaling_inside_model'), 'Normalisation manquante dans le modèle'
                 m = tf.keras.models.load_model(str(self.model_path), compile=False)
@@ -74,16 +73,14 @@ class QualityInference:
         idx = int(scores.argmax())
         confidence = float(scores[idx])
         threshold = float(self.config.get('manual_review_softmax_threshold_demo', 0.60))
-        decision = self.config['class_to_decision'][idx]
         needs_review = confidence < threshold
-        if needs_review:
-            decision = 'À vérifier (incertitude)'
         return {
             'grade': idx,
             'quality': self.config['class_names'][idx],
-            'decision': decision,
+            'decision': 'À vérifier (incertitude)' if needs_review else SORT_DECISIONS[idx],
             'confidence': confidence,
             'scores': {name: float(scores[i]) for i, name in enumerate(self.config['class_names'])},
+            'uncertain': needs_review,
             'manual_review': needs_review,
             'review_threshold': threshold,
         }

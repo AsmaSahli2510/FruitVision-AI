@@ -22,15 +22,14 @@ def _largest(mask):
     return np.uint8(labels == index) * 255
 
 
-def _fruit_mask(rgb):
-    """GrabCut initialisé par couleur + échantillons sûrs du bord de l'image.
+def seed_mask(rgb):
+    """Premier plan probable : distance colorimétrique au fond estimé sur la bordure.
 
-    Évite de confondre un grand aplat sombre d'arrière-plan avec une zone de défaut.
-    La silhouette est une approximation, pas un masque annoté.
+    Réutilisé par la détection multi-fruits (detection.py).
     """
-    h, w = rgb.shape[:2]
     hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
     sat = hsv[:, :, 1]
+    h, w = rgb.shape[:2]
     # Le fond est estimé sur une bordure de 6 % (fonds variés mieux que blanc pur).
     bw = max(5, min(h, w) // 16)
     border_pixels = np.concatenate((rgb[:bw].reshape(-1, 3),
@@ -42,7 +41,17 @@ def _fruit_mask(rgb):
     # Favoriser les objets colorés, sans inclure automatiquement toutes les ombres.
     seed = np.uint8(((sat > 48) & (dist > 38)) | (dist > 88)) * 255
     seed = cv2.morphologyEx(seed, cv2.MORPH_OPEN, _ellipse(3))
-    seed = cv2.morphologyEx(seed, cv2.MORPH_CLOSE, _ellipse(7))
+    return cv2.morphologyEx(seed, cv2.MORPH_CLOSE, _ellipse(7))
+
+
+def _fruit_mask(rgb):
+    """GrabCut initialisé par couleur + échantillons sûrs du bord de l'image.
+
+    Évite de confondre un grand aplat sombre d'arrière-plan avec une zone de défaut.
+    La silhouette est une approximation, pas un masque annoté.
+    """
+    h, w = rgb.shape[:2]
+    seed = seed_mask(rgb)
     fg = _largest(seed)
     if fg is None:
         return None
@@ -73,6 +82,39 @@ def _fruit_mask(rgb):
     except cv2.error:
         pass
     return filled
+
+
+DEFECT_COLORS = {'tache': (255, 165, 0), 'meurtrissure': (170, 80, 220), 'zone pourrie': (240, 35, 55)}
+
+
+def _hue_stats(h_vals, s_vals):
+    """Moyenne et écart-type CIRCULAIRES de la teinte (OpenCV : 0..179).
+
+    Une pomme rouge a des teintes proches de 0 et de 179 : la moyenne arithmétique
+    serait fausse.
+    """
+    sel = s_vals > 25
+    if int(sel.sum()) < 30:
+        sel = np.ones_like(sel, dtype=bool)
+    ang = h_vals[sel].astype(np.float32) * (2 * np.pi / 180.0)
+    c, s = float(np.mean(np.cos(ang))), float(np.mean(np.sin(ang)))
+    r = max(min(float(np.hypot(c, s)), 1.0), 1e-6)
+    mean = (float(np.arctan2(s, c)) % (2 * np.pi)) * 180.0 / (2 * np.pi)
+    std = float(np.degrees(np.sqrt(-2.0 * np.log(r))) / 2.0)  # unités OpenCV
+    return mean, min(std, 90.0)
+
+
+def _defect_type(area_pct, mean_L, mean_dark, mean_tex):
+    """Typologie HEURISTIQUE d'une zone suspecte (non validée par annotations)."""
+    if area_pct >= 4.0 and (mean_L < 85 or mean_dark > 38):
+        return 'zone pourrie'
+    if area_pct >= 2.5 and mean_tex < 11:
+        return 'meurtrissure'
+    return 'tache'
+
+
+def _severity(area_pct):
+    return 'faible' if area_pct < 1.5 else ('modérée' if area_pct < 5 else 'élevée')
 
 
 def segmentation_et_anomalies(image_rgb, size=(224, 224)):
@@ -119,22 +161,68 @@ def segmentation_et_anomalies(image_rgb, size=(224, 224)):
         clean[:] = 0
         contours = []
 
+    # --- Étape 4 : typologie des zones (tache / meurtrissure / zone pourrie) ---
+    defects = []
+    for cnt_d in sorted(contours, key=cv2.contourArea, reverse=True)[:12]:
+        reg = np.zeros_like(mask)
+        cv2.drawContours(reg, [cnt_d], -1, 255, cv2.FILLED)
+        reg = (cv2.bitwise_and(reg, clean) > 0)
+        if not reg.any():
+            continue
+        px = int(np.count_nonzero(reg))
+        area_pct = px / area * 100
+        mean_L, mean_dark = float(L[reg].mean()), float(dark[reg].mean())
+        mean_tex = float(texture[reg].mean())
+        x, y, bw_, bh_ = cv2.boundingRect(cnt_d)
+        kind = _defect_type(area_pct, mean_L, mean_dark, mean_tex)
+        defects.append({'id': len(defects) + 1, 'type': kind, 'severity': _severity(area_pct),
+                        'area_percent': round(area_pct, 2),
+                        'bbox': {'x': int(x), 'y': int(y), 'w': int(bw_), 'h': int(bh_)},
+                        'mean_lightness': round(mean_L, 1), 'mean_darkening': round(mean_dark, 1),
+                        'mean_texture': round(mean_tex, 1), '_contour': cnt_d})
+
     fruit_contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     cnt = max(fruit_contours, key=cv2.contourArea)
     perimeter = cv2.arcLength(cnt, True)
     circularity = float(4 * np.pi * cv2.contourArea(cnt) / max(perimeter**2, 1e-9))
-    hsv_means = [float(np.mean(hsv[:, :, k][inside])) for k in range(3)]
+    hull_area = max(float(cv2.contourArea(cv2.convexHull(cnt))), 1e-9)
+    solidity = float(cv2.contourArea(cnt) / hull_area)
+    (_, _), (rw, rh), _ = cv2.minAreaRect(cnt)
+    aspect_ratio = float(max(rw, rh) / max(min(rw, rh), 1e-9))
+
+    # --- Étape 3 : couleur (HSV), homogénéité, texture, contours ---
+    h_mean, h_std = _hue_stats(hsv[:, :, 0][inside], hsv[:, :, 1][inside])
+    s_vals, v_vals = hsv[:, :, 1][inside].astype(np.float32), hsv[:, :, 2][inside].astype(np.float32)
+    s_mean, v_mean = float(s_vals.mean()), float(v_vals.mean())
+    s_std, v_std = float(s_vals.std()), float(v_vals.std())
+    # Indice 0..100 : 100 = surface très uniforme (heuristique, non calibré)
+    homogeneity = 100.0 * (1.0 - (0.4 * min(h_std / 20.0, 1.0) + 0.3 * min(s_std / 70.0, 1.0)
+                                  + 0.3 * min(v_std / 70.0, 1.0)))
+    edges = cv2.Canny(gray, 60, 140)
+    edge_density = float(np.count_nonzero(edges[inside]) / max(np.count_nonzero(inside), 1) * 100)
+
     vis = rgb.copy()
     over = vis.copy()
     over[clean > 0] = [255, 50, 60]
     vis = cv2.addWeighted(vis, 0.68, over, 0.32, 0)
-    if contours:
-        cv2.drawContours(vis, contours, -1, (240, 35, 55), 2)
+    for d in defects:
+        col = DEFECT_COLORS[d['type']]
+        cv2.drawContours(vis, [d['_contour']], -1, col, 2)
+        bx, by = d['bbox']['x'], d['bbox']['y']
+        tx, ty = max(bx, 2), max(by - 3, 10)
+        cv2.putText(vis, str(d['id']), (tx, ty), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (255, 255, 255), 3, cv2.LINE_AA)
+        cv2.putText(vis, str(d['id']), (tx, ty), cv2.FONT_HERSHEY_SIMPLEX, 0.45, col, 1, cv2.LINE_AA)
+    for d in defects:
+        d.pop('_contour', None)
+    fx, fy, fw, fh = cv2.boundingRect(cnt)
     return dict(rgb=rgb, mask=mask, suspect_mask=clean, overlay=vis,
-                suspect_pct=ratio, h_mean=hsv_means[0], s_mean=hsv_means[1],
-                v_mean=hsv_means[2], texture_mean=float(np.mean(texture[inside])),
-                circularity=circularity, regions=len(contours),
-                localization_reliable=False,
+                suspect_pct=ratio, h_mean=h_mean, s_mean=s_mean, v_mean=v_mean,
+                h_std=h_std, s_std=s_std, v_std=v_std, color_homogeneity=float(homogeneity),
+                texture_mean=float(np.mean(texture[inside])), edge_density=edge_density,
+                circularity=circularity, solidity=solidity, aspect_ratio=aspect_ratio,
+                fruit_bbox={'x': int(fx), 'y': int(fy), 'w': int(fw), 'h': int(fh)},
+                defects=defects, regions=len(defects),
+                localization_reliable=not unreliable,
                 warning=('Zone étendue : contour masqué car peu fiable' if unreliable
                          else 'Anomalies locales heuristiques ; non validées par masques annotés'))
 
