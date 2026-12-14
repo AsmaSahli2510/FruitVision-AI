@@ -433,23 +433,6 @@ L'export `fruitvision_unetplusplus_export.zip` contient le modèle, sa configura
 
 L'application est prévue pour un usage local. Une exposition publique nécessiterait des mesures supplémentaires de sécurité, d'authentification et de protection des données. Avant de publier sur GitHub, exclure les environnements virtuels, `node_modules/`, les données d'analyses privées et les caches ; utiliser Git LFS ou un stockage d'artefacts pour les modèles volumineux.
 
-## Équipe et références
 
-**Réalisé par :** Asma Sahli · Yassine Kreim · Omar Kalfat · Sara Zarrd.
-
-Projet académique de Computer Vision.
-
-### Références techniques et données
-
-- Sandler et al., *MobileNetV2: Inverted Residuals and Linear Bottlenecks*, 2018 — [article](https://arxiv.org/abs/1801.04381).
-- Zhou et al., *UNet++: A Nested U-Net Architecture for Medical Image Segmentation*, 2018 — [article](https://arxiv.org/abs/1807.10165).
-- [AFruitDB — Project-AgML](https://huggingface.co/datasets/Project-AgML/AFruitDB_fruit_grade_classification).
-- [Apple (Rot, Mold, Decay) — Roboflow Universe](https://universe.roboflow.com/alexander-jann-espia/apple-rot-mold-decay) — CC BY 4.0.
-- [Fruit Defects — Penn State University, Roboflow Universe](https://universe.roboflow.com/penn-state-university/fruit_defects) — CC BY 4.0.
-- [OpenCV](https://opencv.org/) · [TensorFlow](https://www.tensorflow.org/) · [Keras](https://keras.io/) · [FastAPI](https://fastapi.tiangolo.com/) · [React](https://react.dev/).
-
-Les licences des sources de données doivent être respectées lors de leur réutilisation. Aucune licence de distribution du code du projet n'est déclarée ici en l'absence de choix explicite de l'équipe.
-
----
 
 **FruitVision AI — La qualité, à chaque fruit.**
