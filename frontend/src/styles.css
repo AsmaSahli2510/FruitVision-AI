@@ -65,3 +65,6 @@ table.matrix td.diag{background:#eaf5e8;color:#397c4b;font-weight:800}
 @media(max-width:1130px){.compare-cols{grid-template-columns:1fr}.quad-stats .mini-stat{min-height:120px}}
 @media(max-width:760px){.pipe-steps,.pipe-details,.compare-cols{grid-template-columns:1fr}.triple-stats.quad-stats{grid-template-columns:repeat(2,minmax(0,1fr))}.report-summary.four{grid-template-columns:repeat(2,1fr)}.options-bar{padding:12px}.seg{width:100%}.seg-btn{flex:1;padding:7px 4px}.metric-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(prefers-reduced-motion:reduce){.spin{animation:none}}
+
+/* U-Net++: same visual identity, independent segmentation controls */
+.segmentation-options{margin-top:10px}.unet-panel{margin-top:16px}.unet-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:14px;margin:14px 0}.unet-images{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:12px 0}.unet-images img{width:100%;height:clamp(130px,19vw,270px);object-fit:contain;background:#f7f0ee;border:1px solid #eedce0;border-radius:10px}.unet-panel .pipe-note{line-height:1.5}.segmentation-options button:disabled{opacity:.55;cursor:wait}

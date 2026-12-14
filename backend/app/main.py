@@ -5,6 +5,7 @@ from pathlib import Path
 import logging
 
 import json
+import csv
 from typing import Literal
 
 from fastapi import FastAPI, File, HTTPException, UploadFile, Query
@@ -19,12 +20,14 @@ from .acquisition import assess_image_quality
 from .decisions import CLASS_NAMES, SORT_DECISIONS
 from .rules import load_thresholds
 from . import pipeline
+from .segmentation import DefectSegmentation
 
 log = logging.getLogger('fruitvision')
 inference = QualityInference(MODEL_DIR)
+defect_model = DefectSegmentation(MODEL_DIR)
 store = AnalysisStore(DATA_DIR)
 RULE_THRESHOLDS = load_thresholds(MODEL_DIR)
-VIS_KINDS = {'mask', 'suspect', 'overlay', 'crop', 'detection'}
+VIS_KINDS = {'mask', 'suspect', 'overlay', 'crop', 'detection', 'unet_mask', 'unet_overlay', 'unet_rgb'}
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -34,6 +37,11 @@ async def lifespan(app: FastAPI):
             log.info('Modèle chargé')
         except Exception:
             log.exception('Le modèle ne peut pas être chargé ; /model/status donne le diagnostic')
+    if defect_model.model_path.is_file() and defect_model.config_path.is_file():
+        try:
+            defect_model.load()
+        except Exception:
+            log.exception("Chargement U-Net++ impossible")
     yield
 
 app = FastAPI(
@@ -84,11 +92,11 @@ def root():
 
 @app.get('/health', tags=['Service'])
 def health():
-    return {'status': 'ok', 'model_ready': inference.model is not None}
+    return {'status': 'ok', 'model_ready': inference.model is not None, 'segmentation_ready': defect_model.model is not None}
 
 @app.get('/model/status', tags=['Service'])
 def model_status():
-    return inference.status()
+    return {**inference.status(), "segmentation": defect_model.status()}
 
 def _save_png(name, array):
     try:
@@ -100,8 +108,15 @@ def _save_png(name, array):
 @app.post('/api/v1/analyze', tags=['Analyse'], summary='Analyser une photo (1 ou plusieurs pommes)')
 async def analyze(file: UploadFile = File(...),
                   method: Literal['hybrid', 'cnn', 'rules'] = Query('hybrid', description="'rules' : Computer Vision classique sans modèle ; 'cnn' : MobileNetV2 ; 'hybrid' : les deux fusionnés"),
-                  multi: bool = Query(True, description='Détecter plusieurs fruits dans l\'image')):
+                  multi: bool = Query(True, description='Détecter plusieurs fruits dans l\'image'),
+                  segmentation: Literal['opencv', 'unet', 'compare'] = Query('opencv')):
     warnings = []
+    if segmentation != 'opencv':
+        try:
+            defect_model.load()
+        except Exception as exc:
+            log.exception('U-Net++ indisponible')
+            raise HTTPException(503, 'Modèle U-Net++ indisponible ; consulter /model/status') from exc
     if method == 'cnn':
         check_model()
     elif method == 'hybrid' and not model_available():
@@ -131,8 +146,29 @@ async def analyze(file: UploadFile = File(...),
                 _save_png(f'{ident}_crop.png', seg['rgb'])
                 vis = {k: f'/api/v1/visualizations/{ident}/{p}' for k, p in
                        (('fruit_mask', 'mask'), ('suspect_mask', 'suspect'), ('overlay', 'overlay'), ('crop', 'crop'))}
+            deep = None
+            if segmentation != 'opencv':
+                # Use the same input as the classification pipeline. Multi-fruit inputs
+                # already have a crop margin; do not add another crop when possible.
+                try:
+                    roi = None
+                    if mode == 'multi':
+                        # Reconstruct the fruit bbox relative to its existing crop.
+                        _, (ox, oy) = pipeline.crop_with_margin(rgb, bbox)
+                        roi = {**bbox, 'x': bbox['x']-ox, 'y': bbox['y']-oy}
+                    elif multi and bbox['w'] < rgb.shape[1] and bbox['h'] < rgb.shape[0]:
+                        roi = bbox
+                    d = defect_model.predict(img, seg['mask'] if seg is not None else None, roi)
+                    deep = d['summary']
+                    for kind, key in [('unet_mask','mask'),('unet_overlay','overlay'),('unet_rgb','rgb')]:
+                        _save_png(f'{ident}_{kind}.png', d[key])
+                        vis[kind] = f'/api/v1/visualizations/{ident}/{kind}'
+                except Exception:
+                    log.exception('Inférence U-Net++ échouée')
+                    deep = {'ready':False, 'method':'U-Net++', 'note':'Inférence indisponible. Les résultats OpenCV restent distincts.'}
+                    warnings.append(deep['note'])
             fruits.append({'id': ident, 'index': index, 'bbox': bbox, 'prediction': final, 'cnn': cnn,
-                           'rules': rules, 'vision': vision, 'visualizations': vis})
+                           'rules': rules, 'vision': vision, 'visualizations': vis, 'segmentation': segmentation, 'unet': deep})
     except ModelMissingError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except Exception as exc:
@@ -164,7 +200,7 @@ async def analyze(file: UploadFile = File(...),
         'detection': {'mode': mode, 'fruit_count': len(fruits), 'image': detection_url},
         'summary': summary, 'fruits': fruits,
         'prediction': first['prediction'], 'cnn': first['cnn'], 'rules': first['rules'], 'vision': first['vision'],
-        'visualizations': first['visualizations'],
+        'visualizations': first['visualizations'], 'segmentation': segmentation, 'unet': first['unet'],
         'warnings': list(dict.fromkeys(warnings + acquisition['warnings'] + [
             'Usage de démonstration : classement visuel, non une preuve de fraîcheur interne.',
             'Le seuil de confiance 0,60 est indicatif ; il ne garantit pas la qualité industrielle.',
@@ -213,5 +249,12 @@ def comparison():
             benchmark = json.loads(report.read_text(encoding='utf-8'))
         except (OSError, ValueError):
             log.exception('Rapport de benchmark illisible')
+    segmentation_benchmark = None
+    try:
+        with (REPORT_DIR / 'segmentation' / 'benchmark_segmentation.csv').open(encoding='utf-8', newline='') as f:
+            segmentation_benchmark = [{k: v if k == 'method' else float(v) for k,v in row.items()} for row in csv.DictReader(f)]
+    except (OSError, ValueError):
+        pass
     return {'classes': CLASS_NAMES, 'decisions': SORT_DECISIONS, 'rule_thresholds': RULE_THRESHOLDS,
+            'segmentation_benchmark': segmentation_benchmark,
             'model_ready': inference.model is not None, 'live': store.live_comparison(), 'benchmark': benchmark}
